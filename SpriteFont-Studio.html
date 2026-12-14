@@ -856,6 +856,17 @@ for (const [first, last, face] of noto.runs) for (let cp = first; cp <= last; cp
   notoCodes.push(cp);
   notoFaceIndex.set(cp, face);
 }
+// Lead the complete repertoire with a practical multilingual atlas. Block ranges still use code-point order.
+const starterGlyphs = [
+  EXAMPLE, '¡¿ÁÉÍÓÚÜÑáéíóúüñÀÈÇàèçß',
+  '你好世界中文汉字漢字游戏遊戲开始開始设置設定保存继续繼續',
+  '日本語こんにちはあいうえおアイウエオゲーム終了',
+  '한글안녕하세요게임시작설정저장',
+  'ΑΒΓΔΩαβγδεω', 'АБВГДЕЖЗЯабвгдежзя', 'العربيةمرحبا',
+  'אבגעבריתשלום', 'कखगनमस्तेहिन्दी', 'กขคไทยสวัสดี', '😀★♥✓',
+].join('');
+const starterCodes = new Set(Array.from(starterGlyphs, char => char.codePointAt(0)).filter(cp => notoFaceIndex.has(cp)));
+const completeRepertoire = [...starterCodes, ...notoCodes.filter(cp => !starterCodes.has(cp))];
 const notoFaces = new Map();
 const scopePicker = byId('repertoireScope');
 const scriptLabels = new Map([
@@ -890,7 +901,8 @@ function setRepertoire(scope, page = 0) {
     const pages = Math.ceil((last - first) / REPERTOIRE_PAGE_SIZE);
     repertoirePage = clamp(Number.isInteger(page) ? page : 0, 0, pages - 1);
     const start = first + repertoirePage * REPERTOIRE_PAGE_SIZE;
-    byId('charset').value = String.fromCodePoint(...notoCodes.slice(start, Math.min(last, start + REPERTOIRE_PAGE_SIZE)));
+    const characters = scopePicker.value === 'all' ? completeRepertoire : notoCodes;
+    byId('charset').value = String.fromCodePoint(...characters.slice(start, Math.min(last, start + REPERTOIRE_PAGE_SIZE)));
   }
   renderRepertoireNavigation();
 }
@@ -2410,7 +2422,7 @@ const translations = {
   customCharset: ['Custom set', 'Juego personalizado'],
   previousChars: ['Previous', 'Anterior'],
   nextChars: ['Next', 'Siguiente'],
-  repertoirePage: ['Page {page} of {pages} · {count} characters', 'Página {page} de {pages} · {count} caracteres'],
+  repertoirePage: ['Atlas {page} of {pages} · {count} characters total', 'Atlas {page} de {pages} · {count} caracteres en total'],
   notoHelp: ['Noto and Plangothic cover this repertoire. Choose a Unicode block to browse and export it one page at a time.', 'El repertorio combina Noto y Plangothic. Elegí un bloque Unicode para recorrerlo y exportarlo página por página.'],
   notoFallback: ['The browser substituted characters outside the repertoire or whose fonts could not load', 'El navegador sustituyó caracteres fuera del repertorio o cuyas fuentes no pudieron cargarse'],
   preserveColors: ['Keep imported pixel colors', 'Conservar los colores de los píxeles importados'],
