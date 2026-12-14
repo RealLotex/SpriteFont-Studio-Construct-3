@@ -519,13 +519,14 @@ body.highContrast .appHeader, body.highContrast .sidebar, body.highContrast .car
             <div class="miniHeading"><canvas class="uiIcon" data-icon="font"></canvas><h3 id="charsetTitle" data-t="charset">Character set</h3></div>
             <div class="section repertoireControls" id="repertoireControls">
               <label><span data-t="repertoire">Noto repertoire</span>
-                <select id="repertoireScope"><option value="all" data-t="allNoto">All supported characters</option><option value="custom" data-t="customCharset">Custom set</option></select>
+                <select id="repertoireScope"><option value="all" data-t="allNoto">All supported characters</option><option value="latin" data-t="latinRepertoire">Latin + extensions</option><option value="custom" data-t="customCharset">Custom set</option></select>
               </label>
               <div class="repertoirePages" id="repertoirePages">
                 <button type="button" id="previousChars" data-t="previousChars">Previous</button>
                 <small id="repertoireCount" aria-live="polite"></small>
                 <button type="button" id="nextChars" data-t="nextChars">Next</button>
               </div>
+              <button type="button" id="openCombineCharset"><canvas class="uiIcon" data-icon="plus"></canvas><span data-t="addCharset">Add characters…</span></button>
             </div>
             <textarea id="charset" aria-labelledby="charsetTitle" maxlength="262144" spellcheck="false"></textarea>
             <div class="row between"><small id="charCount"></small>
@@ -709,6 +710,22 @@ body.highContrast .appHeader, body.highContrast .sidebar, body.highContrast .car
     <button type="button" class="primary" id="confirmNewProject" data-t="newProject">New project</button>
   </div>
 </dialog>
+<dialog id="combineCharsetDialog" aria-labelledby="combineCharsetTitle">
+  <div class="dialogHead"><h2 id="combineCharsetTitle" data-t="addCharset">Add characters…</h2><button type="button" class="iconButton" data-close-dialog data-a="close"><canvas class="uiIcon" data-icon="close"></canvas></button></div>
+  <div class="section">
+    <label><span data-t="characterGroup">Character group</span>
+      <select id="combineCharsetSource"><option value="latin" data-t="latinRepertoire">Latin + extensions</option></select>
+    </label>
+    <div class="repertoirePages" id="combineCharsetPages" hidden>
+      <button type="button" id="previousCombineChars" data-t="previousChars">Previous</button>
+      <small id="combineCharsetPage" aria-live="polite"></small>
+      <button type="button" id="nextCombineChars" data-t="nextChars">Next</button>
+    </div>
+    <label><span data-t="charactersToAdd">Characters to add</span><textarea id="combineCharsetPreview" readonly spellcheck="false"></textarea></label>
+    <small id="combineCharsetSummary" role="status"></small>
+    <div class="row dialogActions"><button type="button" data-close-dialog data-t="close">Close</button><button type="button" class="primary" id="appendCharset" data-t="addToAtlas">Add to atlas</button></div>
+  </div>
+</dialog>
 <dialog id="clipboardDialog" aria-labelledby="clipboardTitle">
   <div class="dialogHead"><h2 id="clipboardTitle" data-t="importClipboard">Paste from Construct 3</h2><button type="button" class="iconButton" data-close-dialog data-a="close"><canvas class="uiIcon" data-icon="close"></canvas></button></div>
   <p data-t="clipboardHelp">Copy a Sprite Font in Construct 3, then paste here. Importing replaces the current project.</p>
@@ -726,7 +743,7 @@ body.highContrast .appHeader, body.highContrast .sidebar, body.highContrast .car
 const EXAMPLE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,;:?!-_~#"\'&()[]|`\\/@°+=*$£€<>';
 const byId = id => document.getElementById(id);
 const GRID = 1024;
-const MAX_CHARS = 512;
+const MAX_CHARS = 2048;
 const MAX_ATLAS = 4096;
 const MAX_PIXELS = MAX_ATLAS ** 2;
 const MAX_EDIT_PIXELS = 4194304;
@@ -800,6 +817,7 @@ let defaultSample;
 let userInteracted = false;
 let importRequest = 0;
 let repertoirePage = 0;
+let combineCharsetPage = 0;
 let notoPending = false;
 let clipboardChoices = [];
 
@@ -867,8 +885,10 @@ const starterGlyphs = [
 ].join('');
 const starterCodes = new Set(Array.from(starterGlyphs, char => char.codePointAt(0)).filter(cp => notoFaceIndex.has(cp)));
 const completeRepertoire = [...starterCodes, ...notoCodes.filter(cp => !starterCodes.has(cp))];
+const latinRepertoire = notoCodes.filter(cp => cp < 256 || /\p{Script=Latin}/u.test(String.fromCodePoint(cp)));
 const notoFaces = new Map();
 const scopePicker = byId('repertoireScope');
+const combinePicker = byId('combineCharsetSource');
 const scriptLabels = new Map([
   ['Basic Latin', 'Latín básico'], ['Latin-1 Supplement', 'Latín extendido (Latin-1)'], ['Greek and Coptic', 'Griego y copto'],
   ['Cyrillic', 'Cirílico'], ['Hebrew', 'Hebreo'], ['Arabic', 'Árabe'], ['Devanagari', 'Devanagari'],
@@ -876,19 +896,32 @@ const scriptLabels = new Map([
   ['CJK Unified Ideographs', 'Ideogramas CJK (chino, japonés, coreano)'], ['Hangul Syllables', 'Sílabas hangul (coreano)'],
   ['Emoticons', 'Emoticonos'],
 ]);
-for (const [index, [name]] of noto.blocks.entries()) scopePicker.add(new Option(name, String(index)));
+const blockOptions = noto.blocks.map(([name], index) => {
+  const repertoire = new Option(name, String(index));
+  const combined = new Option(name, String(index));
+  scopePicker.add(repertoire);
+  combinePicker.add(combined);
+  return {name, repertoire, combined};
+});
 
-function repertoireRange() {
-  if (scopePicker.value === 'all') return [0, notoCodes.length];
-  return noto.blocks[Number(scopePicker.value)]?.slice(1) ?? [0, 0];
+function repertoireSlice(scope) {
+  if (scope === 'all') return {codes: completeRepertoire, first: 0, last: completeRepertoire.length};
+  if (scope === 'latin') return {codes: latinRepertoire, first: 0, last: latinRepertoire.length};
+  const [, first = 0, last = 0] = noto.blocks[Number(scope)] ?? [];
+  return {codes: notoCodes, first, last};
+}
+
+function repertoireString(range, page, size) {
+  const start = range.first + page * size;
+  return String.fromCodePoint(...range.codes.slice(start, Math.min(range.last, start + size)));
 }
 
 function renderRepertoireNavigation() {
   const custom = scopePicker.value === 'custom';
   byId('repertoirePages').hidden = custom;
   if (custom) return;
-  const [first, last] = repertoireRange();
-  const pages = Math.ceil((last - first) / REPERTOIRE_PAGE_SIZE);
+  const {first, last} = repertoireSlice(scopePicker.value);
+  const pages = scopePicker.value === 'latin' ? 1 : Math.ceil((last - first) / REPERTOIRE_PAGE_SIZE);
   byId('previousChars').disabled = repertoirePage <= 0;
   byId('nextChars').disabled = repertoirePage >= pages - 1;
   byId('repertoireCount').textContent = t('repertoirePage', {page: repertoirePage + 1, pages, count: (last - first).toLocaleString(language)});
@@ -897,14 +930,37 @@ function renderRepertoireNavigation() {
 function setRepertoire(scope, page = 0) {
   scopePicker.value = [...scopePicker.options].some(option => option.value === scope) ? scope : 'custom';
   if (scopePicker.value !== 'custom') {
-    const [first, last] = repertoireRange();
-    const pages = Math.ceil((last - first) / REPERTOIRE_PAGE_SIZE);
+    const range = repertoireSlice(scopePicker.value);
+    const size = scopePicker.value === 'latin' ? MAX_CHARS : REPERTOIRE_PAGE_SIZE;
+    const pages = Math.ceil((range.last - range.first) / size);
     repertoirePage = clamp(Number.isInteger(page) ? page : 0, 0, pages - 1);
-    const start = first + repertoirePage * REPERTOIRE_PAGE_SIZE;
-    const characters = scopePicker.value === 'all' ? completeRepertoire : notoCodes;
-    byId('charset').value = String.fromCodePoint(...characters.slice(start, Math.min(last, start + REPERTOIRE_PAGE_SIZE)));
+    byId('charset').value = repertoireString(range, repertoirePage, size);
   }
   renderRepertoireNavigation();
+}
+
+function combineCharacters() {
+  const range = repertoireSlice(combinePicker.value);
+  const total = range.last - range.first;
+  const size = total > MAX_CHARS ? REPERTOIRE_PAGE_SIZE : MAX_CHARS;
+  const pages = Math.ceil(total / size);
+  combineCharsetPage = clamp(combineCharsetPage, 0, pages - 1);
+  const existing = new Set(Array.from(fieldValue('charset')).filter(supportedChar));
+  const additions = Array.from(repertoireString(range, combineCharsetPage, size)).filter(char => !existing.has(char));
+  return {total, pages, existing, additions};
+}
+
+function renderCombineCharset() {
+  const {total, pages, existing, additions} = combineCharacters();
+  const count = existing.size + additions.length;
+  byId('combineCharsetPages').hidden = pages < 2;
+  byId('combineCharsetPage').textContent = t('repertoirePage', {page: combineCharsetPage + 1, pages, count: total.toLocaleString(language)});
+  byId('previousCombineChars').disabled = combineCharsetPage === 0;
+  byId('nextCombineChars').disabled = combineCharsetPage >= pages - 1;
+  byId('combineCharsetPreview').value = additions.join('');
+  byId('appendCharset').disabled = !additions.length || count > MAX_CHARS;
+  byId('combineCharsetSummary').textContent = count > MAX_CHARS
+    ? t('combineTooMany', {count, max: MAX_CHARS}) : t('combineCount', {added: additions.length, count});
 }
 
 function notoFaceFor(char) {
@@ -1308,16 +1364,28 @@ function spacingData(widths) {
 function build() {
   frame = 0;
   const config = readSettings();
-  const {columns, characters} = config;
+  const {characters} = config;
+  let {columns} = config;
   const eligible = characters.length > 0 && characters.length <= MAX_CHARS;
   const coverage = eligible && mode === 'font' && activeFont.id === DEFAULT_FONT ? prepareNoto(characters) : {};
   notoPending = Boolean(coverage.pending);
   const pending = mode === 'font' && (fontLoading || notoPending);
   const art = !eligible || pending ? null : artwork(config);
   const pad = padding(config);
-  const rows = Math.ceil(characters.length / columns);
   const width = (art?.width ?? config.width) + pad.left + pad.right;
   const height = (art?.height ?? config.height) + pad.top + pad.bottom;
+  let columnsAdjusted = false;
+  if (art && characters.length > REPERTOIRE_PAGE_SIZE * 2) {
+    const min = Math.ceil(characters.length / Math.floor(MAX_ATLAS / height));
+    const max = Math.min(Number(byId('columns').max), Math.floor(MAX_ATLAS / width));
+    if (min <= max) {
+      const fit = clamp(columns, min, max);
+      columnsAdjusted = fit !== columns;
+      columns = fit;
+      if (columnsAdjusted) byId('columns').value = columns;
+    }
+  }
+  const rows = Math.ceil(characters.length / columns);
   const atlasWidth = width * columns;
   const atlasHeight = height * rows;
   const valid = eligible && atlasWidth <= MAX_ATLAS && atlasHeight <= MAX_ATLAS && atlasWidth * atlasHeight <= MAX_PIXELS &&
@@ -1332,7 +1400,7 @@ function build() {
     atlas.width = atlas.height = 1;
     byId('atlasMeta').textContent = '';
     ['outWidth', 'outHeight', 'outChars', 'outSpacing'].forEach(id => {byId(id).value = '';});
-    note.textContent = t(pending ? 'loading' : characters.length ? 'atlasLimit' : 'empty');
+    note.textContent = t(pending ? 'loading' : characters.length ? 'atlasLimit' : 'empty', {max: MAX_CHARS});
     updateZoom();
     renderSample();
     renderEditor();
@@ -1378,6 +1446,7 @@ function build() {
   byId('outChars').value = config.charset;
   byId('outSpacing').value = spacingData(widths);
   const notes = [t('dimensions', {columns, rows, width, height})];
+  if (columnsAdjusted) notes.push(t('columnsAdjusted', {columns}));
   if (art.size) notes.push(t('renderSize', {n: art.size}));
   if (art.width > config.width || art.height > config.height) notes.push(t('expanded'));
   if (art.fit && config.offset) notes.push(t('offsetNote'));
@@ -2169,7 +2238,7 @@ function parseClipboardObjects(text) {
 
 function clipboardStatus(key, error = false) {
   const message = byId('clipboardStatus');
-  message.textContent = key ? t(key) : '';
+  message.textContent = key ? t(key, {max: MAX_CHARS}) : '';
   message.classList.toggle('error', error);
 }
 
@@ -2419,11 +2488,19 @@ const translations = {
   notoFont: ['Noto · World scripts', 'Noto · Escrituras del mundo'],
   repertoire: ['Unicode repertoire', 'Repertorio Unicode'],
   allNoto: ['All supported characters', 'Todos los caracteres disponibles'],
+  latinRepertoire: ['Latin + extensions', 'Latín + extensiones'],
   customCharset: ['Custom set', 'Juego personalizado'],
+  addCharset: ['Add characters…', 'Añadir caracteres…'],
+  characterGroup: ['Character group', 'Grupo de caracteres'],
+  charactersToAdd: ['Characters to add', 'Caracteres para añadir'],
+  addToAtlas: ['Add to atlas', 'Añadir al atlas'],
+  combineCount: ['{added} new · {count} in the combined atlas', '{added} nuevos · {count} en el atlas combinado'],
+  combineTooMany: ['This combination needs {count} characters. This atlas supports up to {max}.', 'Esta combinación necesita {count} caracteres. El atlas admite hasta {max}.'],
+  charactersAdded: ['Characters added to the current atlas.', 'Caracteres añadidos al atlas actual.'],
   previousChars: ['Previous', 'Anterior'],
   nextChars: ['Next', 'Siguiente'],
   repertoirePage: ['Atlas {page} of {pages} · {count} characters total', 'Atlas {page} de {pages} · {count} caracteres en total'],
-  notoHelp: ['Noto and Plangothic cover this repertoire. Choose a Unicode block to browse and export it one page at a time.', 'El repertorio combina Noto y Plangothic. Elegí un bloque Unicode para recorrerlo y exportarlo página por página.'],
+  notoHelp: ['This repertoire uses Noto and Plangothic. Choose a set or add characters from several groups to the same atlas.', 'El repertorio usa Noto y Plangothic. Elegí un juego o añadí caracteres de varios grupos al mismo atlas.'],
   notoFallback: ['The browser substituted characters outside the repertoire or whose fonts could not load', 'El navegador sustituyó caracteres fuera del repertorio o cuyas fuentes no pudieron cargarse'],
   preserveColors: ['Keep imported pixel colors', 'Conservar los colores de los píxeles importados'],
   importClipboard: ['Paste from Construct 3', 'Pegar desde Construct 3'],
@@ -2433,7 +2510,7 @@ const translations = {
   importClipboardObject: ['Import Sprite Font', 'Importar Sprite Font'],
   clipboardLoading: ['Reading the atlas…', 'Leyendo el atlas…'],
   clipboardImported: ['Sprite Font imported. Its original effects are part of the editable pixels.', 'Sprite Font importada. Sus efectos originales forman parte de los píxeles editables.'],
-  clipboardInvalid: ['Copy a Sprite Font instance from a Construct 3 layout. The imported atlas can contain up to 512 distinct characters and measure up to 4096 px on each side.', 'Copiá una instancia de Sprite Font desde un layout de Construct 3. El atlas importado admite hasta 512 caracteres distintos y 4096 px por lado.'],
+  clipboardInvalid: ['Copy a Sprite Font instance from a Construct 3 layout. The imported atlas can contain up to {max} distinct characters and measure up to 4096 px on each side.', 'Copiá una instancia de Sprite Font desde un layout de Construct 3. El atlas importado admite hasta {max} caracteres distintos y 4096 px por lado.'],
   clipboardRaster: ['The atlas contains the original colors and effects. Use the pixel editor to edit them.', 'El atlas incluye los colores y efectos originales. Podés retocarlos en el editor de píxeles.'],
   skipWorkspace: ['Skip to workspace', 'Saltar a la herramienta'],
   help: ['Help', 'Ayuda'],
@@ -2545,8 +2622,9 @@ const translations = {
   count: ['{n} characters', '{n} caracteres'],
   spaceName: ['Space', 'Espacio'],
   dimensions: ['{columns} columns × {rows} rows · {width} × {height} px per cell', '{columns} columnas × {rows} filas · {width} × {height} px por celda'],
+  columnsAdjusted: ['Adjusted to {columns} columns to fit the atlas', 'Se ajustó a {columns} columnas para que entre el atlas'],
   loading: ['Loading font…', 'Cargando la fuente…'],
-  atlasLimit: ['Use up to 512 characters and an atlas up to 4096 px per side. Try fewer characters, smaller cells, or a different column count.', 'Usá hasta 512 caracteres y un atlas de hasta 4096 px por lado. Probá menos caracteres, celdas más chicas u otra cantidad de columnas.'],
+  atlasLimit: ['Use up to {max} characters and an atlas up to 4096 px per side. Try fewer characters, smaller cells, or a different column count.', 'Usá hasta {max} caracteres y un atlas de hasta 4096 px por lado. Probá menos caracteres, celdas más chicas u otra cantidad de columnas.'],
   empty: ['Add at least one character.', 'Agregá al menos un carácter.'],
   renderSize: ['Font rendered at {n} px', 'Fuente a {n} px'],
   expanded: ['Cells expanded to fit the font', 'Las celdas se ampliaron para que entre la fuente'],
@@ -2664,9 +2742,11 @@ function localize() {
   for (const node of document.querySelectorAll('[data-a]')) node.setAttribute('aria-label', t(node.dataset.a));
   for (const node of document.querySelectorAll('[data-p]')) node.placeholder = t(node.dataset.p);
   for (const node of document.querySelectorAll('[data-tip]')) node.title = t(node.dataset.tip);
-  for (const [index, [name]] of noto.blocks.entries()) scopePicker.options[index + 2].textContent = language === 'es'
-    ? scriptLabels.get(name) ?? name : name;
+  for (const {name, repertoire, combined} of blockOptions) {
+    repertoire.textContent = combined.textContent = language === 'es' ? scriptLabels.get(name) ?? name : name;
+  }
   renderRepertoireNavigation();
+  if (byId('combineCharsetDialog').open) renderCombineCharset();
   for (const {id, name} of stylePresets) {
     const button = presetButtons.get(id);
     button.title = name[language === 'es' ? 1 : 0];
@@ -2798,6 +2878,31 @@ function navigateRepertoire(scope, page) {
 scopePicker.onchange = () => navigateRepertoire(scopePicker.value, 0);
 byId('previousChars').onclick = () => navigateRepertoire(scopePicker.value, repertoirePage - 1);
 byId('nextChars').onclick = () => navigateRepertoire(scopePicker.value, repertoirePage + 1);
+byId('openCombineCharset').onclick = () => {
+  renderCombineCharset();
+  byId('combineCharsetDialog').showModal();
+  combinePicker.focus();
+};
+combinePicker.onchange = () => {
+  combineCharsetPage = 0;
+  renderCombineCharset();
+};
+byId('previousCombineChars').onclick = () => {
+  combineCharsetPage--;
+  renderCombineCharset();
+};
+byId('nextCombineChars').onclick = () => {
+  combineCharsetPage++;
+  renderCombineCharset();
+};
+byId('appendCharset').onclick = () => {
+  const {existing, additions} = combineCharacters();
+  if (!additions.length || existing.size + additions.length > MAX_CHARS) return;
+  byId('charset').value = [...existing, ...additions].join('');
+  navigateRepertoire('custom', 0);
+  renderCombineCharset();
+  status('charactersAdded');
+};
 for (const id of Object.keys(initialSettings)) byId(id).addEventListener('change', () => {
   if (id !== 'fontSize' || fieldValue(id)) byId(id).value = integerInput(id);
   if (fieldValue('fontSize') && integerInput('fontSize') < integerInput('minFontSize')) {
